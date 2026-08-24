@@ -33,6 +33,8 @@ const DISCOVERY_NAMES = new Set([RUN_CODE_NAME, SEARCH_TOOLS_NAME, DESCRIBE_TOOL
 export interface Config {
   /** Stable non-discovery tools declared eagerly on the projected model surface. */
   eagerTools?: string[]
+  /** Eager tools declared only in scopes where they already exist at assembly time. */
+  optionalEagerTools?: string[]
   /** Maximum filtered matches, or explicitly limited catalog entries, one search may return. */
   maxSearchResults?: number
   /** Maximum exact tool definitions one describe call may return. */
@@ -49,6 +51,7 @@ export interface Config {
 
 const DEFAULTS = {
   eagerTools: [] as string[],
+  optionalEagerTools: [] as string[],
   maxSearchResults: 10,
   maxDescribeTools: 5,
   maxSummaryChars: 240,
@@ -60,6 +63,7 @@ const DEFAULTS = {
 /** Validated Loader schema for Config. */
 export const Config: z<Config> = z.object({
   eagerTools: z.array(z.string()).default([]),
+  optionalEagerTools: z.array(z.string()).default([]),
   maxSearchResults: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULTS.maxSearchResults),
   maxDescribeTools: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULTS.maxDescribeTools),
   maxSummaryChars: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULTS.maxSummaryChars),
@@ -75,6 +79,7 @@ export const inject = ['tools', 'systemPrompt', 'llm']
 
 interface ResolvedConfig {
   eagerTools: string[]
+  optionalEagerTools: string[]
   maxSearchResults: number
   maxDescribeTools: number
   maxSummaryChars: number
@@ -100,6 +105,7 @@ interface SearchMatch {
 function resolveConfig(config: Config): ResolvedConfig {
   const resolved: ResolvedConfig = {
     eagerTools: [...config.eagerTools ?? DEFAULTS.eagerTools],
+    optionalEagerTools: [...config.optionalEagerTools ?? DEFAULTS.optionalEagerTools],
     maxSearchResults: config.maxSearchResults ?? DEFAULTS.maxSearchResults,
     maxDescribeTools: config.maxDescribeTools ?? DEFAULTS.maxDescribeTools,
     maxSummaryChars: config.maxSummaryChars ?? DEFAULTS.maxSummaryChars,
@@ -108,17 +114,18 @@ function resolveConfig(config: Config): ResolvedConfig {
     maxResultBytes: config.maxResultBytes ?? DEFAULTS.maxResultBytes,
   }
   for (const [key, value] of Object.entries(resolved)) {
-    if (key === 'eagerTools') continue
+    if (key === 'eagerTools' || key === 'optionalEagerTools') continue
     if (!Number.isSafeInteger(value) || (value as number) < 1) {
       throw new Error(`dsh-progressive-tools: ${key} must be a positive safe integer`)
     }
   }
-  const duplicate = resolved.eagerTools.find((tool, index) => resolved.eagerTools.indexOf(tool) !== index)
+  const configuredEager = [...resolved.eagerTools, ...resolved.optionalEagerTools]
+  const duplicate = configuredEager.find((tool, index) => configuredEager.indexOf(tool) !== index)
   if (duplicate !== undefined) {
-    throw new Error('dsh-progressive-tools: eagerTools contains duplicate ' + JSON.stringify(duplicate))
+    throw new Error('dsh-progressive-tools: eager tool configuration contains duplicate ' + JSON.stringify(duplicate))
   }
-  for (const eager of resolved.eagerTools) {
-    if (eager.length === 0) throw new Error('dsh-progressive-tools: eagerTools cannot contain an empty name')
+  for (const eager of configuredEager) {
+    if (eager.length === 0) throw new Error('dsh-progressive-tools: eager tool configuration cannot contain an empty name')
     if (DISCOVERY_NAMES.has(eager)) {
       throw new Error('dsh-progressive-tools: eagerTools cannot name reserved disclosure infrastructure ' + JSON.stringify(eager))
     }
@@ -286,6 +293,7 @@ function compactAssembly(
   assembly: PromptAssembly,
   scope: ScopeKey | undefined,
   eagerTools: readonly string[],
+  optionalEagerTools: readonly string[],
   discoveryDefinitions: readonly ToolDefinition[],
   invokeDefinition: ToolDefinition,
   recordMode: (scope: ScopeKey | undefined, mode: PresentationMode) => void,
@@ -315,19 +323,26 @@ function compactAssembly(
       throw new Error(`dsh-progressive-tools: ${invokeDefinition.name} is unavailable or shadowed in this scope`)
     }
   }
+  const presentEagerTools = [
+    ...eagerTools,
+    ...optionalEagerTools.filter(name => ctx.tools.get(name, scope) !== undefined),
+  ]
   for (const eagerName of eagerTools) {
     const definition = ctx.tools.get(eagerName, scope)
     if (definition === undefined || eagerName === RUN_CODE_NAME) {
       throw new Error('dsh-progressive-tools: eager tool ' + JSON.stringify(eagerName)
         + ' is not visible in this scope; visible tools: ' + (known.sort().join(', ') || '(none)'))
     }
-    schemas.push(sdkSchema(definition))
+  }
+  for (const eagerName of presentEagerTools) {
+    const definition = ctx.tools.get(eagerName, scope)
+    if (definition !== undefined) schemas.push(sdkSchema(definition))
   }
 
   const directNames = new Set<string>()
   if (mode !== 'code') {
     for (const definition of discoveryDefinitions) directNames.add(definition.name)
-    for (const eagerName of eagerTools) directNames.add(eagerName)
+    for (const eagerName of presentEagerTools) directNames.add(eagerName)
   }
   if (mode === 'native') directNames.add(INVOKE_TOOL_NAME)
   if (mode !== 'native') directNames.add(RUN_CODE_NAME)
@@ -349,7 +364,7 @@ function compactAssembly(
 /** Register discovery tools and the all-mode stable presentation projection. */
 export function apply(ctx: Context, config: Config): void {
   const resolved = resolveConfig(config)
-  const omitted = new Set([...DISCOVERY_NAMES, ...resolved.eagerTools])
+  const omitted = new Set([...DISCOVERY_NAMES, ...resolved.eagerTools, ...resolved.optionalEagerTools])
   const presentationModes = new WeakMap<object, PresentationMode>()
   const modeFor = (agent: object | undefined, nested: boolean): PresentationMode =>
     agent === undefined ? nested ? 'code' : 'native' : presentationModes.get(agent) ?? (nested ? 'code' : 'native')
@@ -548,7 +563,7 @@ export function apply(ctx: Context, config: Config): void {
     // A host-plane bundle mount sees agentless administrative assemblies too.
     // They have no presentation mode or execution scope to project.
     if (context.scope === undefined) return assembly
-    return compactAssembly(ctx, assembly, context.scope, resolved.eagerTools, definitions, invokeTool, (scope, mode) => {
+    return compactAssembly(ctx, assembly, context.scope, resolved.eagerTools, resolved.optionalEagerTools, definitions, invokeTool, (scope, mode) => {
       if (scope !== undefined) presentationModes.set(scope, mode)
     })
   }, { prepend: true })

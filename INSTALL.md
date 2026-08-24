@@ -29,6 +29,7 @@ Defaults require no profile edits. To override them, target the bundle-owned row
 - id: progressive-tools
   config:
     eagerTools: []
+    optionalEagerTools: [skill, guardian_capability, read, read_image, write, edit, glob, grep, bash, pwsh, get_goal, create_goal, update_goal, ask_user_question, todo_write]
     maxSearchResults: 10
     maxDescribeTools: 5
     maxSummaryChars: 240
@@ -37,7 +38,7 @@ Defaults require no profile edits. To override them, target the bundle-owned row
     maxResultBytes: 1048576
 ```
 
-`eagerTools` names exact tools that remain declared directly on every affected model surface. Unknown names fail prompt assembly.
+`eagerTools` names exact tools that must remain declared directly on every affected model surface; unknown names fail prompt assembly. `optionalEagerTools` keeps a tool direct only in scopes where it already exists, which lets Web/TUI profiles share one configuration across heterogeneous presets. Keep hot-plugged long-tail tools out of both lists.
 
 ## 3. Verify
 

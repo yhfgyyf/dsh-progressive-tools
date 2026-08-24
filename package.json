@@ -1,7 +1,7 @@
 {
   "name": "dsh-progressive-tools",
   "description": "Standalone direct-first progressive tool disclosure for every DeepSeek Harness presentation mode",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Yan-Zero/dsh-progressive-tools.git"
+    "url": "git+https://github.com/yhfgyyf/dsh-progressive-tools.git"
   },
-  "homepage": "https://github.com/Yan-Zero/dsh-progressive-tools#readme",
+  "homepage": "https://github.com/yhfgyyf/dsh-progressive-tools#readme",
   "bugs": {
-    "url": "https://github.com/Yan-Zero/dsh-progressive-tools/issues"
+    "url": "https://github.com/yhfgyyf/dsh-progressive-tools/issues"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && tsdown",
@@ -24,6 +24,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "verify:package": "node scripts/verify-package.mjs",
     "check": "tsc -p tsconfig.json && tsdown && vitest run && npm run test:built && npm run verify:package",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run check"
   },
   "exports": {
@@ -87,7 +88,25 @@
     "vitest": "^4.1.8"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
     "@deepseek-ai/dsh-code-runtime": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-invariants": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-scope": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
       "optional": true
     }
   }

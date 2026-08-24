@@ -12,6 +12,7 @@ Follow [`INSTALL.md`](INSTALL.md) and install this standalone bundle into a dsh 
 - id: progressive-tools
   config:
     eagerTools: []
+    optionalEagerTools: [skill, guardian_capability, read, read_image, write, edit, glob, grep, bash, pwsh, get_goal, create_goal, update_goal, ask_user_question, todo_write]
     maxSearchResults: 10
     maxDescribeTools: 5
     maxSummaryChars: 240
@@ -20,7 +21,7 @@ Follow [`INSTALL.md`](INSTALL.md) and install this standalone bundle into a dsh 
     maxResultBytes: 1048576
 ```
 
-The configuration block above is an optional override in the profile's `cordis.patch.yml`; the bundle already owns the `progressive-tools` row. `eagerTools` contains exact, genuinely stable tools that remain declared directly. Unknown eager names fail assembly. Every count, grapheme, and rendered UTF-8 result limit is enforced before a successful discovery result returns.
+The configuration block above is an optional override in the profile's `cordis.patch.yml`; the bundle already owns the `progressive-tools` row. `eagerTools` contains exact, required stable tools that remain declared directly; an unknown required name fails assembly. `optionalEagerTools` supports one host-plane installation shared by heterogeneous presets: a listed tool remains direct in scopes where that preset already registered it and is ignored elsewhere. Use it only for preset-standing tools, never for hot-plugged long-tail tools, because an optional eager tool appearing mid-session intentionally changes that session's prefix. Every count, grapheme, and rendered UTF-8 result limit is enforced before a successful discovery result returns.
 
 ## Stable mode surfaces
 
@@ -69,7 +70,7 @@ The wire remains `run_code`; its compact SDK contains only `search_tools`, `desc
 
 ### Token and KV-cache effect
 
-The stable prefix scales with discovery declarations, the fixed fallback, and `eagerTools`, not the complete visible catalog. Native APIs append disclosed schemas at the historical describe result rather than replacing the top-level tool array, so the cached prefix remains stable. Registering or unregistering a non-eager tool changes only later discovery results. This directly addresses dynamic-tool prefix invalidation such as [deepseek-harness discussion #935](https://github.com/deepseek-ai/deepseek-harness/discussions/935).
+The stable prefix scales with discovery declarations, the fixed fallback, and the required/present optional eager tools, not the complete visible catalog. Native APIs append disclosed schemas at the historical describe result rather than replacing the top-level tool array, so the cached prefix remains stable. Registering or unregistering a non-eager tool changes only later discovery results. This directly addresses dynamic-tool prefix invalidation such as [deepseek-harness discussion #935](https://github.com/deepseek-ai/deepseek-harness/discussions/935).
 
 ## Known limitations
 

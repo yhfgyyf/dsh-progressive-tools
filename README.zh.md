@@ -12,6 +12,7 @@
 - id: progressive-tools
   config:
     eagerTools: []
+    optionalEagerTools: [skill, guardian_capability, read, read_image, write, edit, glob, grep, bash, pwsh, get_goal, create_goal, update_goal, ask_user_question, todo_write]
     maxSearchResults: 10
     maxDescribeTools: 5
     maxSummaryChars: 240
@@ -20,7 +21,7 @@
     maxResultBytes: 1048576
 ```
 
-上述配置块是 profile `cordis.patch.yml` 中的可选覆盖；bundle 已经拥有 `progressive-tools` 行。`eagerTools` 只应包含真正稳定、需要直接声明的精确工具名。未知 eager 名称会让 assembly 失败。条目数、字素数和结果 UTF-8 字节上限都会在成功返回前强制执行。
+上述配置块是 profile `cordis.patch.yml` 中的可选覆盖；bundle 已经拥有 `progressive-tools` 行。`eagerTools` 是必须存在且保持直接声明的稳定工具，未知名称会让 assembly 失败。`optionalEagerTools` 用于由同一个 host-plane 安装共享的异构 preset：名称已由该 preset 注册时保持直显，在其他 preset 中则忽略。它只应用于 preset 启动时就存在的稳定工具，不能用于运行中热插拔的长尾工具；可选 eager 工具若在会话中途出现，会有意改变该会话前缀。条目数、字素数和结果 UTF-8 字节上限都会在成功返回前强制执行。
 
 ## 各模式的稳定表面
 
@@ -69,7 +70,7 @@ An unavailable call fails with the current ToolRuntime reason.
 
 ### Token 与 KV Cache 影响
 
-稳定前缀只随发现声明、固定兜底与 `eagerTools` 增长，不随完整可见目录增长。Native API 会在历史 describe 结果处追加披露 schema，而不是替换顶层工具数组，因此缓存前缀保持稳定。注册或注销非 eager 工具只改变后续发现结果。这直接针对 [deepseek-harness discussion #935](https://github.com/deepseek-ai/deepseek-harness/discussions/935) 中的动态工具前缀失效问题。
+稳定前缀只随发现声明、固定兜底、必须 eager 工具与当前 preset 已存在的可选 eager 工具增长，不随完整可见目录增长。Native API 会在历史 describe 结果处追加披露 schema，而不是替换顶层工具数组，因此缓存前缀保持稳定。注册或注销非 eager 工具只改变后续发现结果。这直接针对 [deepseek-harness discussion #935](https://github.com/deepseek-ai/deepseek-harness/discussions/935) 中的动态工具前缀失效问题。
 
 ## 已知限制
 

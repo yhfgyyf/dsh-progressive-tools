@@ -426,7 +426,22 @@ describe('dsh-progressive-tools', () => {
 
   it('validates eager tool configuration and current scope visibility', async () => {
     await expect(mount({ eagerTools: ['read_file', 'read_file'] })).rejects.toThrow(/duplicate/)
+    await expect(mount({ eagerTools: ['read_file'], optionalEagerTools: ['read_file'] })).rejects.toThrow(/duplicate/)
     const mounted = await mount({ eagerTools: ['missing'] })
     await expect(mounted.ctx.systemPrompt.assemble({ scope: mounted.agent })).rejects.toThrow(/not visible/)
+  })
+
+  it('keeps optional core tools eager when present and ignores heterogeneous preset gaps', async () => {
+    const mounted = await mount({ optionalEagerTools: ['read_file', 'skill'] })
+    const assembly = await mounted.ctx.systemPrompt.assemble({ scope: mounted.agent })
+    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+    expect(sdk).toContain('read_file')
+    expect(sdk).not.toContain('skill')
+
+    const search = valueOf(await nested(mounted, SEARCH_TOOLS_NAME, { query: '*' })) as {
+      matches: { name: string }[]
+    }
+    expect(search.matches.map(match => match.name)).not.toContain('read_file')
+    expect(search.matches.map(match => match.name)).not.toContain('skill')
   })
 })
