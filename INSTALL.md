@@ -29,7 +29,7 @@ Defaults require no profile edits. To override them, target the bundle-owned row
 - id: progressive-tools
   config:
     eagerTools: []
-    optionalEagerTools: [skill, guardian_capability, read, read_image, write, edit, glob, grep, bash, pwsh, get_goal, create_goal, update_goal, ask_user_question, todo_write]
+    optionalEagerTools: [skill, audit_capability, read, read_image, write, edit, glob, grep, bash, pwsh, get_goal, create_goal, update_goal, ask_user_question, todo_write]
     maxSearchResults: 10
     maxDescribeTools: 5
     maxSummaryChars: 240
