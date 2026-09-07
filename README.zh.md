@@ -2,6 +2,8 @@
 
 [English](README.md) | 中文
 
+0.3.2 的 peer dependency 范围已支持 DSH `0.1.3-alpha.2`。
+
 面向 DeepSeek Harness Native、Code 与 Both 模式中所有 Agent preset 的自动挂载、渐进式工具披露层。它只改变呈现层：即使实时 ToolRuntime 目录注册、注销、限制或遮蔽非 eager 工具，模型可见的工具前缀仍保持稳定。
 
 ## 安装与组装

@@ -2,6 +2,8 @@
 
 English | [中文](README.zh.md)
 
+Version 0.3.2 accepts the DSH `0.1.3-alpha.2` peer dependency line.
+
 An automatically mounted, presentation-only progressive tool disclosure layer for every DeepSeek Harness Agent preset in Native, Code, and Both modes. It keeps the model-visible tool prefix stable while the live ToolRuntime catalog may register, unregister, restrict, or shadow non-eager tools.
 
 ## Installation and composition

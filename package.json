@@ -1,7 +1,7 @@
 {
   "name": "dsh-progressive-tools",
   "description": "Standalone direct-first progressive tool disclosure for every DeepSeek Harness presentation mode",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -58,12 +58,12 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-code-runtime": "^0.1.0-rc.6 || ^0.1.2-alpha.2",
-    "@deepseek-ai/dsh-invariants": "^0.1.0-rc.6 || ^0.1.2-alpha.2",
-    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6 || ^0.1.2-alpha.2",
-    "@deepseek-ai/dsh-scope": "^0.1.0-rc.6 || ^0.1.2-alpha.2",
-    "@deepseek-ai/dsh-system-prompt": "^0.1.0-rc.6 || ^0.1.2-alpha.2",
-    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.1.2-alpha.2"
+    "@deepseek-ai/dsh-code-runtime": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2",
+    "@deepseek-ai/dsh-invariants": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2",
+    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2",
+    "@deepseek-ai/dsh-scope": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2",
+    "@deepseek-ai/dsh-system-prompt": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2",
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.1.2-alpha.2 || ^0.1.3-alpha.2"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.1",
