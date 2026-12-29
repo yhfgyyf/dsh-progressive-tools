@@ -13,7 +13,7 @@ interface Config {
   eagerTools?: string[];
   /** Eager tools declared only in scopes where they already exist at assembly time. */
   optionalEagerTools?: string[];
-  /** Maximum filtered matches, or explicitly limited catalog entries, one search may return. */
+  /** Maximum catalog entries or ranked matches in any search page. */
   maxSearchResults?: number;
   /** Maximum exact tool definitions one describe call may return. */
   maxDescribeTools?: number;
@@ -23,11 +23,29 @@ interface Config {
   maxQueryChars?: number;
   /** Maximum characters accepted in one exact tool name. */
   maxToolNameChars?: number;
-  /** Maximum UTF-8 bytes in one exact-schema describe result. */
+  /** Maximum UTF-8 bytes in one complete search or exact-schema describe result. */
   maxResultBytes?: number;
 }
 /** Validated Loader schema for Config. */
-declare const Config: z<Config>;
+declare const Config: z<Schemastery.ObjectS<{
+  eagerTools: z<string[], string[]>;
+  optionalEagerTools: z<string[], string[]>;
+  maxSearchResults: z<number, number>;
+  maxDescribeTools: z<number, number>;
+  maxSummaryChars: z<number, number>;
+  maxQueryChars: z<number, number>;
+  maxToolNameChars: z<number, number>;
+  maxResultBytes: z<number, number>;
+}>, Schemastery.ObjectT<{
+  eagerTools: z<string[], string[]>;
+  optionalEagerTools: z<string[], string[]>;
+  maxSearchResults: z<number, number>;
+  maxDescribeTools: z<number, number>;
+  maxSummaryChars: z<number, number>;
+  maxQueryChars: z<number, number>;
+  maxToolNameChars: z<number, number>;
+  maxResultBytes: z<number, number>;
+}>>;
 /** Cordis plugin name. */
 declare const name = "agent-progressive-tools";
 /** Always-required services; Code runtime is resolved only for Code/Both assembly. */

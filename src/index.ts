@@ -4,9 +4,10 @@
  * @module dsh-progressive-tools
  */
 
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-code-runtime'
+import type {} from '@deepseek-ai/dsh-ptc-runtime'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import {
@@ -15,9 +16,11 @@ import {
   renderToolsSdk,
   renderToolsSdkPy,
 } from '@deepseek-ai/dsh-tools'
-import type { JsonSchemaNode, JsonValue, ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import { installNativeDeferredBridge } from './native-deferred.ts'
+import { createInvokeResultForwarder } from './invoke-result.ts'
 
 /** Stable model-facing name of the catalog search tool. */
 export const SEARCH_TOOLS_NAME = 'search_tools'
@@ -34,7 +37,7 @@ export interface Config {
   eagerTools?: string[]
   /** Eager tools declared only in scopes where they already exist at assembly time. */
   optionalEagerTools?: string[]
-  /** Maximum filtered matches, or explicitly limited catalog entries, one search may return. */
+  /** Maximum catalog entries or ranked matches in any search page. */
   maxSearchResults?: number
   /** Maximum exact tool definitions one describe call may return. */
   maxDescribeTools?: number
@@ -44,7 +47,7 @@ export interface Config {
   maxQueryChars?: number
   /** Maximum characters accepted in one exact tool name. */
   maxToolNameChars?: number
-  /** Maximum UTF-8 bytes in one exact-schema describe result. */
+  /** Maximum UTF-8 bytes in one complete search or exact-schema describe result. */
   maxResultBytes?: number
 }
 
@@ -60,7 +63,7 @@ const DEFAULTS = {
 } as const
 
 /** Validated Loader schema for Config. */
-export const Config: z<Config> = z.object({
+export const Config = z.object({
   eagerTools: z.array(z.string()).default([]),
   optionalEagerTools: z.array(z.string()).default([]),
   maxSearchResults: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULTS.maxSearchResults),
@@ -251,9 +254,9 @@ function sdkSchema(definition: ToolDefinition): CatalogTool {
 
 /** Render the runtime's language while retaining the registry-owned SDK contract. */
 function renderSdk(ctx: Context, schemas: CatalogTool[]): { language: string; sdk: string } {
-  const runtime = ctx.get('codeRuntime')
+  const runtime = ctx.get('ptcRuntime')
   if (runtime === undefined) {
-    throw new Error('dsh-progressive-tools: Code or Both presentation requires ctx.codeRuntime')
+    throw new Error('dsh-progressive-tools: Code or Both presentation requires ctx.ptcRuntime')
   }
   switch (runtime.language) {
     case 'typescript': return { language: runtime.language, sdk: renderToolsSdk(schemas) }
@@ -266,22 +269,37 @@ function renderSdk(ctx: Context, schemas: CatalogTool[]): { language: string; sd
 }
 
 const DISCOVERY_SECTION = 'tools:progressive-disclosure'
+const SCHEMA_RECOVERY = 'After context compaction, a missing disclosure result, or a schema/scope change, describe the needed tool again if its current native declaration is missing.'
 
-function discoveryInstructions(mode: PresentationMode): string {
-  const invocation = mode === 'code'
-    ? 'In a later run_code call the returned exact name as tools[exactName](arguments).'
+function discoveryRoute(mode: PresentationMode): string {
+  return mode === 'code'
+    ? 'Use tools.search_tools and tools.describe_tools inside run_code; print or return their results before using the schema in a later run_code.'
     : mode === 'native'
-      ? 'On a later model step, issue an ordinary tool call using the returned exact name and arguments. If this interface declares invoke_tool instead, call invoke_tool with that exact name and arguments.'
-      : 'On a later model step, either issue an ordinary tool call using the returned exact name and arguments or call it from run_code as tools[exactName](arguments).'
+      ? 'Call search_tools and describe_tools directly, never through invoke_tool.'
+      : 'Call search_tools and describe_tools directly or through the tools SDK inside run_code.'
+}
+
+function describeGuidance(mode: PresentationMode, maxDescribeTools: number): string {
+  return `Search results are names and summaries, not input schemas. If the exact schema is missing from the current context, describe 1 to ${String(maxDescribeTools)} exact tool names per call; split larger requests into separate batches. ${discoveryRoute(mode)} ${SCHEMA_RECOVERY}`
+}
+
+function discoveryInstructions(mode: PresentationMode, maxDescribeTools: number): string {
+  const invocation = mode === 'code'
+    ? 'In a later run_code call the returned exact name as tools[exactName](arguments) using the returned SDK.'
+    : mode === 'native'
+      ? 'Use an ordinary tool call for a business tool only when its native schema is declared; otherwise use the declared invoke_tool with the exact business name and arguments.'
+      : 'Use an ordinary tool call for a business tool only when its native schema is declared; otherwise use run_code and the returned SDK.'
   return [
     '## Progressive tool disclosure',
     '',
-    'Start with search_tools({}) or search_tools({ query: "*" }) when you need the complete lightweight catalog of all available names and summaries. A text query is only an optional ranking filter and falls back to that catalog when nothing matches.',
-    'Call describe_tools with only the exact names you intend to use.',
-    'describe_tools returns the exact input and output schemas; in Code Mode it also returns the active-runtime SDK excerpt.',
+    'Search when the relevant exact tool names are unknown. Use search_tools({}) or search_tools({ query: "*" }) to browse the lightweight catalog in bounded pages. Pass next_cursor as cursor with the same query to continue. A text query ranks matching tools and returns an empty result when nothing matches; try other words or browse with *.',
+    describeGuidance(mode, maxDescribeTools),
+    'Request only the tools needed for the next action. Reuse complete schemas already in context; tools whose schemas are already declared do not need discovery. Refresh discovery when the tool scope changes or a name becomes unavailable.',
+    'describe_tools returns exact input and output schemas; in Code or Both mode it also returns the active-runtime SDK excerpt.',
     invocation,
+    'invoke_tool forwards business tools only. Never wrap search_tools, describe_tools, invoke_tool, or run_code with invoke_tool.',
     '',
-    'Do not invent tool names or arguments. A standard call to an unavailable, restricted, or removed tool is expected to fail with the current ToolRuntime reason.',
+    'Do not invent tool names or arguments. Follow all required fields in the returned schema, including descriptive fields. An unavailable, restricted, or removed tool remains subject to the current ToolRuntime checks.',
     'Discovery changes presentation only: permission, approval, guards, scheduling, and auditing remain authoritative at execution time.',
   ].join('\n')
 }
@@ -295,6 +313,7 @@ function compactAssembly(
   optionalEagerTools: readonly string[],
   discoveryDefinitions: readonly ToolDefinition[],
   invokeDefinition: ToolDefinition,
+  maxDescribeTools: number,
   recordMode: (scope: ScopeKey | undefined, mode: PresentationMode) => void,
 ): PromptAssembly {
   const sdkIndex = assembly.sections.findIndex(section => section.name === 'tools:sdk' && section.text.trim().length > 0)
@@ -347,10 +366,11 @@ function compactAssembly(
   if (mode !== 'native') directNames.add(RUN_CODE_NAME)
   const tools = assembly.tools.filter(tool => directNames.has(tool.name))
 
-  const instructions = discoveryInstructions(mode)
+  const instructions = discoveryInstructions(mode, maxDescribeTools)
   let sections = assembly.sections.filter(section => section.name !== DISCOVERY_SECTION)
   if (mode === 'native') {
-    sections = [...sections, { name: DISCOVERY_SECTION, text: instructions }]
+    const discoverySection = { name: DISCOVERY_SECTION, order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'), text: instructions }
+    sections = [...sections, discoverySection]
   } else {
     const rendered = renderSdk(ctx, schemas)
     sections = sections.map((section, sectionIndex) => sectionIndex === sdkIndex
@@ -368,12 +388,27 @@ export function apply(ctx: Context, config: Config): void {
   const modeFor = (agent: object | undefined, nested: boolean): PresentationMode =>
     agent === undefined ? nested ? 'code' : 'native' : presentationModes.get(agent) ?? (nested ? 'code' : 'native')
 
+  // Cursors are bound to this plugin instance, scope, query, and exact catalog generation.
+  // They are pagination hints only; ToolRuntime remains the authorization boundary.
+  const cursorSalt = randomUUID()
+  const searchScopes = new WeakMap<object, number>()
+  let nextSearchScope = 1
+  const searchFingerprint = (scope: object | undefined, query: string, tools: CatalogTool[]): string => {
+    let scopeId = scope === undefined ? 0 : searchScopes.get(scope)
+    if (scopeId === undefined && scope !== undefined) {
+      scopeId = nextSearchScope++
+      searchScopes.set(scope, scopeId)
+    }
+    return createHash('sha256').update(JSON.stringify([cursorSalt, scopeId, query, tools])).digest('hex')
+  }
+
   const searchTool = defineTool({
     name: SEARCH_TOOLS_NAME,
-    description: 'List or loosely search all available tools by lightweight name and description; schemas remain hidden until describe_tools.',
+    description: 'Find available deferred business tools by name and summary. Results are not input schemas: use describe_tools when the exact schema is missing from the current context, rather than guessing arguments.',
     parameters: {
-      query: { type: 'string', description: 'Optional capability words ranked independently (OR), not all required; omit or use * for the complete lightweight catalog.' },
-      limit: { type: 'integer', description: 'Optional page size; explicit values are capped by plugin configuration.' },
+      query: { type: 'string', description: 'Optional capability words ranked independently (OR), not all required; omit or use * to browse the lightweight catalog in bounded pages. Reuse the same query with a cursor.' },
+      limit: { type: 'integer', description: 'Optional page size; every page is capped by plugin count and byte limits.' },
+      cursor: { type: 'string', description: 'Opaque next_cursor from the preceding page with the same query. If stale or invalid, restart without a cursor.' },
     },
     output: {
       schema: {
@@ -382,6 +417,8 @@ export function apply(ctx: Context, config: Config): void {
         properties: {
           total: { type: 'integer', required: true },
           truncated: { type: 'boolean', required: true },
+          next_cursor: { type: 'string' },
+          instructions: { type: 'string', required: true },
           matches: {
             type: 'array',
             required: true,
@@ -405,12 +442,7 @@ export function apply(ctx: Context, config: Config): void {
         throw new Error('search_tools limit must be a positive safe integer')
       }
       const tools = catalog(ctx, exec.agent, omitted)
-      const catalogMatches: SearchMatch[] = tools.map(tool => ({
-        name: tool.name,
-        description: summarize(tool.description, resolved.maxSummaryChars),
-        score: 1,
-      }))
-      const ranked: SearchMatch[] = query === '*' ? [] : tools
+      const matches: SearchMatch[] = tools
         .map(tool => ({
           name: tool.name,
           description: summarize(tool.description, resolved.maxSummaryChars),
@@ -418,24 +450,47 @@ export function apply(ctx: Context, config: Config): void {
         }))
         .filter(match => match.score > 0)
         .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name, 'en'))
-      const matches = ranked.length > 0 ? ranked : catalogMatches
-      const limit = args.limit === undefined
-        ? ranked.length > 0 ? resolved.maxSearchResults : matches.length
-        : Math.min(args.limit, resolved.maxSearchResults)
-      return Promise.resolve({
-        total: matches.length,
-        truncated: matches.length > limit,
-        matches: matches.slice(0, limit).map(({ score: _score, ...match }) => match),
-      })
+      const fingerprint = searchFingerprint(exec.agent, query, tools)
+      let offset = 0
+      if (args.cursor !== undefined) {
+        const parsed = args.cursor.length <= 96 ? /^1\.([0-9a-z]+)\.([a-f0-9]{64})$/u.exec(args.cursor) : null
+        offset = parsed === null ? Number.NaN : Number.parseInt(parsed[1]!, 36)
+        if (parsed === null || parsed[2] !== fingerprint || !Number.isSafeInteger(offset)
+          || offset < 1 || offset >= matches.length || offset.toString(36) !== parsed[1]) {
+          throw new Error('search_tools cursor is invalid or stale for this query and current tool scope; restart the search without cursor')
+        }
+      }
+      const limit = Math.min(args.limit ?? resolved.maxSearchResults, resolved.maxSearchResults, matches.length - offset)
+      const instructions = [
+        ...matches.length === 0 ? ['No tools matched. Try other capability words or use query "*" to browse the catalog.'] : [],
+        'Pass next_cursor as cursor with the same query for the next page; restart without cursor if the catalog changes.',
+        describeGuidance(modeFor(exec.agent, exec.parent !== undefined), resolved.maxDescribeTools),
+      ].join(' ')
+      // Try complete prefixes, including cursor/instructions overhead. Never emit an
+      // empty continuing page or truncate an individual name/schema to fit a budget.
+      for (let count = limit; count >= (matches.length === 0 ? 0 : 1); count -= 1) {
+        const end = offset + count
+        const result = {
+          total: matches.length,
+          truncated: end < matches.length,
+          ...end < matches.length ? { next_cursor: `1.${end.toString(36)}.${fingerprint}` } : {},
+          instructions,
+          matches: matches.slice(offset, end).map(({ score: _score, ...match }) => match),
+        }
+        if (Buffer.byteLength(JSON.stringify(result, null, 2), 'utf8') <= resolved.maxResultBytes) {
+          return Promise.resolve(result)
+        }
+      }
+      throw new Error(`search_tools cannot fit ${matches.length === 0 ? 'the empty result' : 'one tool entry with pagination guidance'} within the configured ${String(resolved.maxResultBytes)}-byte limit; increase maxResultBytes or reduce maxSummaryChars`)
     },
     presentCall: args => ({ card: 'generic', title: 'Search tools', kind: 'read', rawInput: summarize(args.query?.trim() || '*', 100) }),
   })
 
   const describeTool = defineTool({
     name: DESCRIBE_TOOLS_NAME,
-    description: 'Return exact schemas for named tools and, in Code or Both mode, the active-runtime SDK excerpt.',
+    description: `Return exact input/output schemas for 1 to ${String(resolved.maxDescribeTools)} deferred business-tool names per call; split larger requests into batches. Code/Both also returns the active-runtime SDK. Do not request discovery/control tools or tools whose schema is already declared. ${SCHEMA_RECOVERY}`,
     parameters: {
-      names: { type: 'array', required: true, items: { type: 'string' }, description: 'Exact tool names returned by the search_tools catalog or ranking.' },
+      names: { type: 'array', required: true, items: { type: 'string' }, description: `Between 1 and ${String(resolved.maxDescribeTools)} exact names from the search_tools catalog; split larger requests into separate calls.` },
     },
     output: {
       schema: {
@@ -466,7 +521,7 @@ export function apply(ctx: Context, config: Config): void {
     execute(args, exec) {
       if (args.names.length === 0) throw new Error('describe_tools names must not be empty')
       if (args.names.length > resolved.maxDescribeTools) {
-        throw new Error(`describe_tools accepts at most ${String(resolved.maxDescribeTools)} names per call`)
+        throw new Error(`describe_tools accepts at most ${String(resolved.maxDescribeTools)} names per call; received ${String(args.names.length)}. Split the names into separate batches of at most ${String(resolved.maxDescribeTools)}.`)
       }
       for (const toolName of args.names) {
         if (toolName.length === 0) throw new Error('describe_tools names cannot contain an empty name')
@@ -509,21 +564,26 @@ export function apply(ctx: Context, config: Config): void {
     }),
   })
 
+  const invokeResults = createInvokeResultForwarder()
   const invokeTool = defineTool({
     name: INVOKE_TOOL_NAME,
-    description: 'Invoke one exact tool returned by describe_tools when the provider cannot load its schema as a standard tool call.',
+    description: 'Execute one deferred business tool using its exact name and complete input schema when its native schema is not declared. Never wrap search_tools, describe_tools, invoke_tool, or run_code. If the schema is missing from context, obtain it with describe_tools first.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Exact tool name returned by describe_tools.' },
-      arguments: { type: 'json', required: true, description: 'Arguments matching that tool\'s exact input schema.' },
+      name: { type: 'string', required: true, description: 'Exact deferred business-tool name; discovery/control tools cannot be forwarded.' },
+      arguments: { type: 'object', additionalProperties: true, required: true, description: 'Arguments matching the target tool\'s exact input schema, including every required field. Do not infer parameter names from a search summary.' },
     },
     output: {
       schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      render: invokeResults.render,
     },
+    finalizeContent: invokeResults.finalizeContent,
     async execute(args, exec) {
       if (args.name.length === 0) throw new Error('invoke_tool name must not be empty')
       if (graphemes(args.name).length > resolved.maxToolNameChars) {
         throw new Error(`invoke_tool name exceeds the configured ${String(resolved.maxToolNameChars)}-character limit`)
+      }
+      if (DISCOVERY_NAMES.has(args.name)) {
+        throw new Error(`invoke_tool cannot wrap reserved tool ${JSON.stringify(args.name)}. Call it directly through its declared interface. ${discoveryRoute(modeFor(exec.agent, exec.parent !== undefined))}`)
       }
       const available = new Set(catalog(ctx, exec.agent, omitted).map(tool => tool.name))
       if (!available.has(args.name)) {
@@ -539,9 +599,14 @@ export function apply(ctx: Context, config: Config): void {
         signal: exec.signal,
       })
       for (const context of result.additionalContexts ?? []) exec.deferContext(context)
-      if (result.isError) throw new Error(result.error.message)
+      if (result.isError) {
+        const recovery = result.error.info?.code === 'INVALID_ARGS'
+          ? ` If the exact input schema is missing from context, request describe_tools for ${JSON.stringify(args.name)} and correct the arguments using all required fields. ${discoveryRoute(modeFor(exec.agent, exec.parent !== undefined))}`
+          : ''
+        throw new Error(result.error.message + recovery)
+      }
       if (result.concludesTurn === true) exec.concludeTurn()
-      return result.value
+      return invokeResults.capture(exec, result)
     },
     presentCall: args => ({ card: 'generic', title: `Invoke ${args.name}`, kind: 'execute', rawInput: args.name }),
   })
@@ -554,6 +619,11 @@ export function apply(ctx: Context, config: Config): void {
     describe: DESCRIBE_TOOLS_NAME,
     invoke: INVOKE_TOOL_NAME,
     progressive: new Set([SEARCH_TOOLS_NAME, DESCRIBE_TOOLS_NAME, INVOKE_TOOL_NAME]),
+  }, (options) => {
+    // An explicit request identity is required; never substitute the host catalog.
+    if (options.sessionId === undefined) return undefined
+    const agent = ctx.get('agents')?.get(options.sessionId)
+    return agent === undefined ? undefined : ctx.tools.schemas(agent)
   })
   // Prepend makes this listener the outer wrapper for listeners already present;
   // transforming after next() preserves every cooperative inner rewrite.
@@ -562,7 +632,7 @@ export function apply(ctx: Context, config: Config): void {
     // A host-plane bundle mount sees agentless administrative assemblies too.
     // They have no presentation mode or execution scope to project.
     if (context.scope === undefined) return assembly
-    return compactAssembly(ctx, assembly, context.scope, resolved.eagerTools, resolved.optionalEagerTools, definitions, invokeTool, (scope, mode) => {
+    return compactAssembly(ctx, assembly, context.scope, resolved.eagerTools, resolved.optionalEagerTools, definitions, invokeTool, resolved.maxDescribeTools, (scope, mode) => {
       if (scope !== undefined) presentationModes.set(scope, mode)
     })
   }, { prepend: true })

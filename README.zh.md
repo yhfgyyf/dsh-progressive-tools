@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-0.3.2 的 peer dependency 范围已支持 DSH `0.1.3-alpha.2`。
+此分支对应 **DSH Desktop 0.1.70** 内置的 0.3.2，入口依赖 Harness `0.4.0-alpha.1` 与桌面端工具呈现适配器。桌面用户无需重复安装。旧版独立 Harness 请使用匹配的版本。
 
 面向 DeepSeek Harness Native、Code 与 Both 模式中所有 Agent preset 的自动挂载、渐进式工具披露层。它只改变呈现层：即使实时 ToolRuntime 目录注册、注销、限制或遮蔽非 eager 工具，模型可见的工具前缀仍保持稳定。
 
@@ -38,7 +38,7 @@
 
 ## 发现协议
 
-1. Native/Both 直接调用 `search_tools({})` 或 `search_tools({ query: "*" })`，Code 则把它作为 Code binding 调用，以列出完整轻量目录。与 Harness Skills 的“摘要优先”形态一致，每项只包含精确 `name` 与有界 `description`。文本查询只是可选的排序过滤器：各查询词独立匹配，不再要求全部命中；零命中时自动退回完整目录。需要时仍可显式传入 `limit` 缩小响应。
+1. Native/Both 直接调用 `search_tools({})` 或 `search_tools({ query: "*" })` 分页浏览轻量目录；Code 在 `run_code` 中调用同名 binding。每页同时受 `maxSearchResults`（默认 10）与 `maxResultBytes` 限制，只返回名称和摘要。用返回的 `next_cursor` 作为下一次的 `cursor`，保持查询不变；目录或 schema 变化后游标失效，需要从第一页重新查询。文本查询按关键词排序；无命中返回空结果，并提示使用 `*` 浏览，不自动展开完整目录。
 2. 对准备使用的候选项调用 `describe_tools({ names })`。它返回完整描述和 canonical 输入/输出 schema；Code/Both 还会获得当前 runtime 的 SDK 片段。
 3. 后续模型步骤中，原生支持的 API 使用该精确名称与参数发起普通工具调用。插件从持久化请求历史重建成功的 `describe_tools` 结果，并把 schema 注入对应 tool-result 位置。不支持该能力的 Native API 使用稳定的 `invoke_tool({ name, arguments })` 兜底。Code 在后续 `run_code` 中调用 `tools[exactName](arguments)`。
 4. 执行时 ToolRuntime 重新解析当前作用域目录。仍存在且可见的工具正常运行；已删除、受限、被遮蔽或拼错的名称返回当前失败原因。
@@ -47,9 +47,15 @@
 
 协议不维护可变 reveal 集合：搜索不会解锁能力，完整实时目录仍是执行权威。每次请求都会从已记录的 `describe_tools` 调用/结果对重建 Native 披露。
 
+配置项 `maxDescribeTools`（默认 5）会同步显示在工具描述、分模式提示及搜索结果顶层的 `instructions` 字段中。名称或参数定义未知时才需要 search/describe；已有完整 schema 可复用。参数错误会附带获取 schema 的纠正指引，插件不会猜参数或重试业务操作。describe 输出保持 JSON 对象，以兼容原生 schema 加载。
+
+`invoke_tool` 保留业务工具的原始结构化值供程序读取，同时把已经渲染的内容传给模型。图片保留为图片块，不再将 MCP base64 重复写入文本；额外上下文与结束轮次信号只传递一次。外层策略、错误、取消和结果溢出处理继续生效。Desktop 构建只验证已集成实现，不再额外注入图片上下文。
+
 ### Native API 注入
 
 Harness 请求对象保持冻结与只读。插件通过公开的 `llm/stream` waterfall 传递当前请求的持久化披露信息，再以可恢复方式包装解析后的 pi-ai `Models.streamSimple` 实例。对支持的模型，它在匹配结果上添加 pi-ai `addedToolNames` 并提供披露 schema；pi-ai 随后在该上下文位置序列化 OpenAI `tool_search_call`/`tool_search_output` 或 Anthropic `tool_reference`。不支持或无法识别的适配器保持原样并保留 `invoke_tool`。
+
+Native 重放会根据请求会话解析当前 agent，并逐项对照当前作用域的 schema。已删除、已变化或格式损坏的披露不会加载；无法解析作用域时保留兜底，不查询全局目录。上下文压缩或结果溢出后，原生声明若已缺失，应重新调用 `describe_tools`；仍有效的声明不必重复查询。
 
 ## 模型体验
 
@@ -58,11 +64,11 @@ Harness 请求对象保持冻结与只读。插件通过公开的 `llm/stream` w
 ```markdown
 ## Progressive tool disclosure
 
-Start with search_tools({}) or search_tools({ query: "*" }) when you need the complete lightweight catalog of all available names and summaries. A text query is only an optional ranking filter and falls back to that catalog when nothing matches.
-Call describe_tools with only the exact names you intend to use.
+Use search_tools({}) or search_tools({ query: "*" }) to browse a bounded catalog page. Continue with next_cursor as cursor and the same query. A text query with no matches returns an empty page; try another query or browse with "*".
+Search results are summaries, not input schemas. If the exact schema is missing from context, call describe_tools directly with 1 to 5 exact names per call (the default configured limit); split larger requests into batches.
 describe_tools returns the exact input and output schemas; in Code Mode it also returns the active-runtime SDK excerpt.
-On a later model step, issue an ordinary tool call with the returned exact name and arguments.
-If the interface declares invoke_tool instead, pass it that exact name and arguments.
+Reuse complete schemas already in context. Use a business tool directly only when its native schema is declared; otherwise use the declared invoke_tool with the exact name and all required arguments.
+Never wrap search_tools, describe_tools, invoke_tool, or run_code with invoke_tool.
 An unavailable call fails with the current ToolRuntime reason.
 ```
 
@@ -81,7 +87,7 @@ An unavailable call fails with the current ToolRuntime reason.
 - **呈现不是授权** —— 已知精确名称的调用方可以尝试调用；ToolRuntime 的可见性、policy、approval、guard 与调度仍是最终权威。
 - **不会过滤独立 `tool:*` guidance** —— 若其他插件动态改变单独指引文本，system prefix 仍可能变化。
 - **完整提示仍是最终权威** —— Harness 会在 assembly waterfall 后恢复 complete prompt，因此无法向其中注入发现指引，但稳定 wire 投影仍保留。
-- **搜索是宽松、确定性的词法排序，不是语义检索。** 独立词匹配、标识符拆分和少量英文复数归一化可以提升召回率；没有任何词法候选时会返回完整轻量目录，而不是留下空结果死路。
+- **搜索是确定性的词法排序，不是语义检索。** 标识符拆分和少量英文复数归一化可以提升召回率；无命中会提供浏览指引，游标分页限制大目录的上下文开销。
 - **每个作用域假定只有一个协作式呈现所有者** —— 两个都改写最终工具表面的插件没有合并契约。
 
 ## 许可证

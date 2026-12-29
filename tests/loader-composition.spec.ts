@@ -9,9 +9,9 @@ import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as yaml from 'js-yaml'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { CodeRuntime } from '@deepseek-ai/dsh-code-runtime'
-import type { CodeRunRequest, CodeRunResult } from '@deepseek-ai/dsh-code-runtime'
-import LlmRuntime, { CallId } from '@deepseek-ai/dsh-llm'
+import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
+import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
+import LlmRuntime, { ToolCallId as CallId } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -30,6 +30,7 @@ interface FixtureState {
   wire: string[]
   sdk: string
   search: unknown
+  searchNext: unknown
   hidden: unknown
   hasRunCode: boolean
   nativeWire: string[]
@@ -37,10 +38,14 @@ interface FixtureState {
 }
 let state: FixtureState | undefined
 
-class FixtureRuntime extends CodeRuntime {
+class FixtureRuntime extends PtcRuntime {
+  resolve(request: PtcRunRequest): import('@deepseek-ai/dsh-ptc-runtime').PtcRunSpec {
+    return { ...request, cwd: request.cwd ?? process.cwd(), timeoutMs: request.timeoutMs ?? 120_000 }
+  }
+
   readonly language = 'typescript'
   readonly isolation = 'fixture'
-  run(_request: CodeRunRequest): Promise<CodeRunResult> {
+  run(_request: PtcRunRequest): Promise<PtcRunResult> {
     return Promise.resolve({ logs: [] })
   }
 }
@@ -65,14 +70,14 @@ const FixturePlugin = {
     }))
     await ctx.plugin(FixtureRuntime)
 
-    const mountMode = async (id: string, mode: 'native' | 'code' | 'both') => {
+    const mountMode = async (id: string, mode: 'native' | 'ptc' | 'both') => {
       const session = Session.create(SessionId(id))
       const agent = { id: session.id, session } as unknown as Agent
       const scoped = createScope(ctx, agent)
       scoped.ctx.tools.presentAs(mode)
       return { agent, assembly: await ctx.systemPrompt.assemble({ scope: agent }) }
     }
-    const code = await mountMode('loader-discovery-code', 'code')
+    const code = await mountMode('loader-discovery-code', 'ptc')
     const native = await mountMode('loader-discovery-native', 'native')
     const both = await mountMode('loader-discovery-both', 'both')
     const agent = code.agent
@@ -92,10 +97,13 @@ const FixturePlugin = {
     const search = ctx.tools.get(Discovery.SEARCH_TOOLS_NAME, agent)
     const hidden = ctx.tools.get('fixture_weather', agent)
     if (search === undefined || hidden === undefined) throw new Error('fixture tools missing')
+    const firstPage = await search.execute({ query: '*' }, runContext(CallId('search'), Discovery.SEARCH_TOOLS_NAME, { query: '*' })) as { next_cursor: string }
+    const nextArgs = { query: '*', cursor: firstPage.next_cursor }
     state = {
       wire: assembly.tools.map(tool => tool.name),
       sdk: assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? '',
-      search: await search.execute({ query: '*' }, runContext(CallId('search'), Discovery.SEARCH_TOOLS_NAME, { query: '*' })),
+      search: firstPage,
+      searchNext: await search.execute(nextArgs, runContext(CallId('search-next'), Discovery.SEARCH_TOOLS_NAME, nextArgs)),
       hidden: await hidden.execute({ city: 'Paris' }, runContext(CallId('hidden'), 'fixture_weather', { city: 'Paris' })),
       hasRunCode: ctx.tools.get(RUN_CODE_NAME, agent) !== undefined,
       nativeWire: native.assembly.tools.map(tool => tool.name),
@@ -164,8 +172,14 @@ describe('dsh-progressive-tools real Loader composition', () => {
     expect(state?.sdk).not.toContain('fixture_weather')
     expect(state?.search).toMatchObject({
       total: 2,
+      truncated: true,
+      next_cursor: expect.any(String),
+      matches: [{ name: 'fixture_weather' }],
+    })
+    expect(state?.searchNext).toMatchObject({
+      total: 2,
       truncated: false,
-      matches: [{ name: 'fixture_weather' }, { name: 'fixture_write' }],
+      matches: [{ name: 'fixture_write' }],
     })
     expect(state?.hidden).toBe('sunny:Paris')
     expect(state?.hasRunCode).toBe(true)

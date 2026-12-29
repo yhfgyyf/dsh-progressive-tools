@@ -1,5 +1,13 @@
 # Installation runbook
 
+This branch tracks the **DSH Desktop 0.1.70** build of 0.3.2. Its entry point targets Harness `0.4.0-alpha.1` with the Desktop tool presentation adapter. Desktop already includes it. For an older standalone host, use a matching release.
+
+## Building this Desktop revision
+
+Use Node 24, pnpm 11 and Git. Run `pnpm install --frozen-lockfile` followed by `npm run check`. The unit and loader suites use the pinned standalone 0.2.0-rc.1 development runtime. Both `npm run check` and `npm run build` finish by applying `scripts/desktop-0.4.patch` and checking the resulting JavaScript against the Desktop 0.1.70 entry point. Review the patch and hashes when changing the source or compiler.
+
+## Standalone usage for compatible releases
+
 This is a standalone DeepSeek Harness bundle. Installing it into a profile activates progressive tool disclosure for every Agent preset in that profile. It does not patch the Harness checkout or create, copy, edit, or select an Agent preset.
 
 ## 1. Install the bundle into a profile

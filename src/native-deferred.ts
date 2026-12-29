@@ -9,6 +9,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock, GenerateOptions, ToolSchema } from '@deepseek-ai/dsh-llm'
 
@@ -54,7 +55,9 @@ interface LlmRuntimeInternals {
 
 interface DisclosureFrame {
   loads: ReadonlyMap<string, readonly PiTool[]>
+  describeCalls: ReadonlySet<string>
   progressiveSurface: boolean
+  currentTools: () => readonly ToolSchema[] | undefined
 }
 
 interface PatchedModels {
@@ -83,8 +86,15 @@ function supportsDeferredTools(model: PiModel): boolean {
   return major > 4 || (major === 4 && minor >= 5)
 }
 
+interface LegacyToolResultBlock {
+  type: 'tool-result'
+  toolCallId: string
+  isError?: boolean
+  content: readonly (ContentBlock | LegacyToolResultBlock)[]
+}
+
 /** Flatten only textual presentation from one tool result. */
-function resultText(content: readonly ContentBlock[]): string {
+function resultText(content: readonly (ContentBlock | LegacyToolResultBlock)[]): string {
   return content.map(block => block.type === 'text'
     ? block.text
     : block.type === 'tool-result' ? resultText(block.content) : '').join('')
@@ -101,30 +111,72 @@ function isToolSchema(value: unknown): value is ToolSchema {
     && !Array.isArray(record['parameters'])
 }
 
-/** Recover exact disclosures from the durable describe_tools call/result pairs. */
+/** JSON object order is irrelevant; array order remains part of a schema. */
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson)
+  if (typeof value !== 'object' || value === null) return value
+  return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right, 'en'))
+    .map(([key, item]) => [key, canonicalJson(item)]))
+}
+
+function schemaFingerprint(tool: PiTool): string {
+  return createHash('sha256').update(JSON.stringify(canonicalJson({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }))).digest('hex')
+}
+
+function requestedNames(argumentsText: string): ReadonlySet<string> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(argumentsText)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const names = (parsed as Record<string, unknown>)['names']
+    return Array.isArray(names) && names.every(name => typeof name === 'string')
+      ? new Set(names as string[])
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Recover candidate disclosures; history alone never authorizes a definition. */
 function disclosureFrame(
   options: GenerateOptions,
   describeToolName: string,
   progressiveNames: ReadonlySet<string>,
+  currentTools: () => readonly ToolSchema[] | undefined,
 ): DisclosureFrame {
-  const callNames = new Map<string, string>()
+  const describeCalls = new Map<string, ReadonlySet<string> | undefined>()
   const loads = new Map<string, PiTool[]>()
   for (const message of options.messages) {
     if (message.role === 'assistant') {
       for (const block of message.content) {
-        if (block.type === 'tool-call') callNames.set(String(block.id), block.name)
+        if (block.type === 'tool-call' && block.name === describeToolName) {
+          describeCalls.set(String(block.id), requestedNames(block.arguments))
+        }
       }
       continue
     }
-    for (const block of message.content) {
-      if (block.type !== 'tool-result' || block.isError === true) continue
-      const callId = String(block.toolCallId)
-      if (callNames.get(callId) !== describeToolName) continue
+    // Current DSH persists one first-class tool message per result. Older
+    // supported runtimes used a tool-result block in a tool-sourced user message.
+    const results = message.role === 'tool'
+      ? [message]
+      : message.source?.kind === 'tool'
+        ? (message.content as readonly (ContentBlock | LegacyToolResultBlock)[])
+          .filter((block): block is LegacyToolResultBlock => block.type === 'tool-result')
+        : []
+    for (const result of results) {
+      if (result.isError === true) continue
+      const callId = String(result.toolCallId)
+      const requested = describeCalls.get(callId)
+      if (requested === undefined) continue
       try {
-        const parsed: unknown = JSON.parse(resultText(block.content))
+        const parsed: unknown = JSON.parse(resultText(result.content))
         if (typeof parsed !== 'object' || parsed === null) continue
         const tools = (parsed as Record<string, unknown>)['tools']
-        if (!Array.isArray(tools) || !tools.every(isToolSchema)) continue
+        if (!Array.isArray(tools) || !tools.every(isToolSchema)
+          || !tools.every(tool => requested.has(tool.name))) continue
         loads.set(callId, tools.map(tool => ({
           name: tool.name,
           description: tool.description,
@@ -137,25 +189,41 @@ function disclosureFrame(
   }
   return {
     loads,
+    describeCalls: new Set(describeCalls.keys()),
     progressiveSurface: options.tools?.some(tool => progressiveNames.has(tool.name)) ?? false,
+    currentTools,
   }
 }
 
 /** Add schemas at their result positions without mutating DSH or pi-ai input. */
 function augmentContext(context: PiContext, frame: DisclosureFrame, invokeToolName: string): PiContext {
+  // Missing scope is not the global scope: leave the checked invoke fallback.
+  const current = frame.currentTools()
+  if (current === undefined) return context
+  const canonical = new Map(current.map(tool => [tool.name, tool]))
+  const loads = new Map<string, PiTool[]>()
+  for (const [callId, disclosed] of frame.loads) {
+    const valid: PiTool[] = []
+    for (const historical of disclosed) {
+      const tool = canonical.get(historical.name)
+      if (tool === undefined || schemaFingerprint(tool) !== schemaFingerprint(historical)) continue
+      valid.push({ name: tool.name, description: tool.description, parameters: structuredClone(tool.parameters) })
+    }
+    if (valid.length > 0) loads.set(callId, valid)
+  }
   const tools = new Map<string, PiTool>()
   for (const tool of context.tools ?? []) {
     if (tool.name !== invokeToolName) tools.set(tool.name, tool)
   }
-  for (const disclosed of frame.loads.values()) {
+  for (const disclosed of loads.values()) {
     for (const tool of disclosed) tools.set(tool.name, tool)
   }
   const messages = context.messages.map((message) => {
     if (message['role'] !== 'toolResult' || typeof message['toolCallId'] !== 'string') return message
-    const disclosed = frame.loads.get(message['toolCallId'])
-    return disclosed === undefined
-      ? message
-      : { ...message, addedToolNames: disclosed.map(tool => tool.name) }
+    if (!frame.describeCalls.has(message['toolCallId'])) return message
+    const disclosed = loads.get(message['toolCallId'])
+    const { addedToolNames: _oldDisclosure, ...rest } = message
+    return disclosed === undefined ? rest : { ...rest, addedToolNames: disclosed.map(tool => tool.name) }
   })
   const { tools: _originalTools, ...rest } = context
   return tools.size > 0
@@ -189,6 +257,7 @@ function withinFrame<T>(
 export function installNativeDeferredBridge(
   ctx: Context,
   names: { describe: string; invoke: string; progressive: ReadonlySet<string> },
+  currentTools: (options: GenerateOptions) => readonly ToolSchema[] | undefined,
 ): void {
   const storage = new AsyncLocalStorage<DisclosureFrame>()
   const patched = new Set<PatchedModels>()
@@ -230,7 +299,7 @@ export function installNativeDeferredBridge(
   }
 
   ctx.on('llm/stream', (options, next) => {
-    const frame = disclosureFrame(options, names.describe, names.progressive)
+    const frame = disclosureFrame(options, names.describe, names.progressive, () => currentTools(options))
     if (!frame.progressiveSurface || !patchProvider(options.provider)) return next()
     return withinFrame(storage, frame, next, () => { patchProvider(options.provider) })
   })

@@ -1,0 +1,121 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -3 +3,3 @@
+-import { RUN_CODE_NAME, defineTool, renderToolsSdk, renderToolsSdkPy } from "@deepseek-ai/dsh-tools";
++import { RUN_CODE_NAME, defineTool, projectToolSchema } from "@deepseek-ai/dsh-tools";
++import { renderToolsSdk } from "@deepseek-ai/dsh-tool-registry-ptc";
++import { ToolExecutionPipeline } from "@deepseek-ai/dsh-tools/pipeline";
+@@ -71,4 +73,3 @@
+-		const results = message.role === "tool" ? [message] : message.source?.kind === "tool" ? message.content.filter((block) => block.type === "tool-result") : [];
+-		for (const result of results) {
+-			if (result.isError === true) continue;
+-			const callId = String(result.toolCallId);
++		for (const block of message.content) {
++			if (block.type !== "tool-result" || block.isError === true) continue;
++			const callId = String(block.toolCallId);
+@@ -78 +79 @@
+-				const parsed = JSON.parse(resultText(result.content));
++				const parsed = JSON.parse(resultText(block.content));
+@@ -317 +318,7 @@
+-function catalog(ctx, scope, omitted) {
++function toolSchemas(ctx, scope, step) {
++	return ctx.tools.discoveryDefinitions(scope, step).map(definition => projectToolSchema(definition, false));
++}
++function executable(ctx, name, scope, step) {
++	return ctx.tools.discoveryDefinitions(scope, step).find(definition => definition.name === name);
++}
++function catalog(ctx, scope, omitted, toolStep) {
+@@ -319 +326 @@
+-	for (const schema of ctx.tools.schemas(scope)) {
++	for (const schema of toolSchemas(ctx, scope, toolStep)) {
+@@ -321 +328 @@
+-		const definition = ctx.tools.get(schema.name, scope);
++		const definition = executable(ctx, schema.name, scope, toolStep);
+@@ -418,5 +425 @@
+-			sdk: renderToolsSdk(schemas)
+-		};
+-		case "python": return {
+-			language: runtime.language,
+-			sdk: renderToolsSdkPy(schemas)
++			sdk: renderToolsSdk(schemas, runtime.programFormat)
+@@ -452 +455 @@
+-function compactAssembly(ctx, assembly, scope, eagerTools, optionalEagerTools, discoveryDefinitions, invokeDefinition, maxDescribeTools, recordMode) {
++function compactAssembly(ctx, assembly, scope, eagerTools, optionalEagerTools, discoveryDefinitions, invokeDefinition, maxDescribeTools, recordMode, toolStep) {
+@@ -459 +462 @@
+-	const known = ctx.tools.schemas(scope).map((tool) => tool.name);
++	const known = toolSchemas(ctx, scope, toolStep).map((tool) => tool.name);
+@@ -461 +464 @@
+-		const current = ctx.tools.get(expected.name, scope);
++		const current = executable(ctx, expected.name, scope, toolStep);
+@@ -466,4 +469,4 @@
+-		if (ctx.tools.get(invokeDefinition.name, scope) !== invokeDefinition) throw new Error(`dsh-progressive-tools: ${invokeDefinition.name} is unavailable or shadowed in this scope`);
+-	}
+-	const presentEagerTools = [...eagerTools, ...optionalEagerTools.filter((name) => ctx.tools.get(name, scope) !== void 0)];
+-	for (const eagerName of eagerTools) if (ctx.tools.get(eagerName, scope) === void 0 || eagerName === RUN_CODE_NAME) throw new Error("dsh-progressive-tools: eager tool " + JSON.stringify(eagerName) + " is not visible in this scope; visible tools: " + (known.sort().join(", ") || "(none)"));
++		if (executable(ctx, invokeDefinition.name, scope, toolStep) !== invokeDefinition) throw new Error(`dsh-progressive-tools: ${invokeDefinition.name} is unavailable or shadowed in this scope`);
++	}
++	const presentEagerTools = [...eagerTools, ...optionalEagerTools.filter((name) => executable(ctx, name, scope, toolStep) !== void 0)];
++	for (const eagerName of eagerTools) if (executable(ctx, eagerName, scope, toolStep) === void 0 || eagerName === RUN_CODE_NAME) throw new Error("dsh-progressive-tools: eager tool " + JSON.stringify(eagerName) + " is not visible in this scope; visible tools: " + (known.sort().join(", ") || "(none)"));
+@@ -471 +474 @@
+-		const definition = ctx.tools.get(eagerName, scope);
++		const definition = executable(ctx, eagerName, scope, toolStep);
+@@ -484,8 +487,6 @@
+-	if (mode === "native") {
+-		const discoverySection = {
+-			name: DISCOVERY_SECTION,
+-			order: ctx.systemPrompt.getSectionOrder("TOOLS_SDK"),
+-			text: instructions
+-		};
+-		sections = [...sections, discoverySection];
+-	} else {
++	if (mode === "native") sections = [...sections, {
++		name: DISCOVERY_SECTION,
++		order: ctx.systemPrompt.getSectionOrder("TOOLS_SDK"),
++		text: instructions
++	}];
++	else {
+@@ -594 +595 @@
+-			const tools = catalog(ctx, exec.agent, omitted);
++			const tools = catalog(ctx, exec.agent, omitted, exec.toolStep);
+@@ -691 +692 @@
+-			const tools = catalog(ctx, exec.agent, omitted);
++			const tools = catalog(ctx, exec.agent, omitted, exec.toolStep);
+@@ -716,0 +718,6 @@
++	const nestedPipeline = new ToolExecutionPipeline(ctx, {
++		get(name, scope, step) {
++			const definition = ctx.tools.get(name, scope);
++			return definition && (!step || step.agent === scope && step.declares(definition)) ? definition : undefined;
++		}
++	});
+@@ -743,2 +750,2 @@
+-			if (!new Set(catalog(ctx, exec.agent, omitted).map((tool) => tool.name)).has(args.name)) throw new Error(`invoke_tool received unknown or unavailable tool ${JSON.stringify(args.name)}`);
+-			const result = await ctx.tools.execute({
++			if (!new Set(catalog(ctx, exec.agent, omitted, exec.toolStep).map((tool) => tool.name)).has(args.name)) throw new Error(`invoke_tool received unknown or unavailable tool ${JSON.stringify(args.name)}`);
++			const prepared = await nestedPipeline.prepare({
+@@ -750,0 +758 @@
++				toolStep: exec.toolStep,
+@@ -752,0 +761,2 @@
++			const outcome = prepared.kind === "dispatch" ? await nestedPipeline.dispatch(prepared.exec) : prepared;
++			const result = await nestedPipeline.complete(prepared.exec, outcome);
+@@ -783 +793,12 @@
+-		return agent === void 0 ? void 0 : ctx.tools.schemas(agent);
++		return agent === void 0 ? void 0 : toolSchemas(ctx, agent);
++	});
++	const descriptions = new WeakMap();
++	ctx.provide("progressiveToolPresentation", {
++		describe(input, context) {
++			if (context.scope === void 0) return input;
++			descriptions.set(context.toolStep ?? context.scope, input.schemas);
++			const code = input.schemas.some((schema) => schema.name === RUN_CODE_NAME);
++			const direct = new Set(code ? [RUN_CODE_NAME] : [SEARCH_TOOLS_NAME, DESCRIBE_TOOLS_NAME, INVOKE_TOOL_NAME]);
++			if (!code) for (const name of [...resolved.eagerTools, ...resolved.optionalEagerTools]) direct.add(name);
++			return { ...input, schemas: input.schemas.filter((schema) => direct.has(schema.name)), knownNames: input.knownNames ?? input.schemas.map((schema) => schema.name) };
++		}
+@@ -788 +809,3 @@
+-		return compactAssembly(ctx, assembly, context.scope, resolved.eagerTools, resolved.optionalEagerTools, definitions, invokeTool, resolved.maxDescribeTools, (scope, mode) => {
++		const tools = descriptions.get(context.toolStep ?? context.scope);
++		if (tools === void 0) throw new Error("dsh-progressive-tools: the Desktop tool presentation adapter is missing");
++		return compactAssembly(ctx, { ...assembly, tools }, context.scope, resolved.eagerTools, resolved.optionalEagerTools, definitions, invokeTool, resolved.maxDescribeTools, (scope, mode) => {
+@@ -790 +813 @@
+-		});
++		}, context.toolStep);
