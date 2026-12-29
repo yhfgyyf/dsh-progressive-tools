@@ -27,25 +27,7 @@ interface Config {
   maxResultBytes?: number;
 }
 /** Validated Loader schema for Config. */
-declare const Config: z<Schemastery.ObjectS<{
-  eagerTools: z<string[], string[]>;
-  optionalEagerTools: z<string[], string[]>;
-  maxSearchResults: z<number, number>;
-  maxDescribeTools: z<number, number>;
-  maxSummaryChars: z<number, number>;
-  maxQueryChars: z<number, number>;
-  maxToolNameChars: z<number, number>;
-  maxResultBytes: z<number, number>;
-}>, Schemastery.ObjectT<{
-  eagerTools: z<string[], string[]>;
-  optionalEagerTools: z<string[], string[]>;
-  maxSearchResults: z<number, number>;
-  maxDescribeTools: z<number, number>;
-  maxSummaryChars: z<number, number>;
-  maxQueryChars: z<number, number>;
-  maxToolNameChars: z<number, number>;
-  maxResultBytes: z<number, number>;
-}>>;
+declare const Config: z<Config>;
 /** Cordis plugin name. */
 declare const name = "agent-progressive-tools";
 /** Always-required services; Code runtime is resolved only for Code/Both assembly. */

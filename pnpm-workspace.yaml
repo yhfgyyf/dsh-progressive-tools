@@ -16,3 +16,10 @@ minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-user-approval@0.2.0-rc.1'
   - '@deepseek-ai/dsh-util-crypto@0.2.0-rc.1'
   - '@deepseek-ai/dsh-util-values@0.2.0-rc.1'
+
+# The standalone loader and tool schemas share the same global declarations.
+overrides:
+  '@deepseek-ai/schemastery': '3.18.4'
+
+# The 0.4 PTC registry is supplied by the Desktop host, outside baseline tests.
+autoInstallPeers: false
